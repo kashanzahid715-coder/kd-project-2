@@ -1,0 +1,361 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Hand Controlled 3D Particles</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #050505; font-family: 'Segoe UI', sans-serif; }
+        canvas { display: block; }
+        
+        /* Camera Preview Box */
+        #video-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            width: 160px;
+            height: 120px;
+            border: 2px solid rgba(0, 255, 255, 0.3);
+            border-radius: 12px;
+            overflow: hidden;
+            z-index: 10;
+            background: #000;
+            transform: scaleX(-1); /* Mirror effect */
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.2);
+        }
+        #webcam { width: 100%; height: 100%; object-fit: cover; }
+
+        /* HUD / Instructions */
+        #ui-layer {
+            position: absolute;
+            bottom: 30px;
+            width: 100%;
+            text-align: center;
+            pointer-events: none;
+            color: white;
+            z-index: 10;
+        }
+        .status {
+            font-size: 1.2rem;
+            margin-bottom: 10px;
+            font-weight: bold;
+            color: #00ffff;
+            text-shadow: 0 0 10px #00ffff;
+        }
+        .legend {
+            display: inline-block;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px 25px;
+            border-radius: 30px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(5px);
+        }
+        .legend span { margin: 0 10px; font-size: 0.9rem; color: #ccc; }
+    </style>
+</head>
+<body>
+
+    <!-- Camera Feed (Hidden processing, visible small preview) -->
+    <div id="video-container">
+        <video id="webcam" autoplay playsinline></video>
+    </div>
+
+    <!-- UI Overlay -->
+    <div id="ui-layer">
+        <div class="status" id="status-text">Waiting for camera...</div>
+        <div class="legend">
+            <span>✊ Explosion</span>
+            <span>☝️ Heart</span>
+            <span>✌️ Flower</span>
+            <span>🖐 Saturn</span>
+        </div>
+    </div>
+
+    <!-- LIBRARIES -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <script>
+        // ==========================================
+        // 1. THREE.JS SETUP (The 3D World)
+        // ==========================================
+        const scene = new THREE.Scene();
+        // Add subtle fog for depth
+        scene.fog = new THREE.FogExp2(0x050505, 0.02);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.z = 40;
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.setPixelRatio(window.devicePixelRatio);
+        document.body.appendChild(renderer.domElement);
+
+        // Resize handler
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        // ==========================================
+        // 2. PARTICLE SYSTEM
+        // ==========================================
+        const PARTICLE_COUNT = 4000;
+        const geometry = new THREE.BufferGeometry();
+        const positions = new Float32Array(PARTICLE_COUNT * 3);
+        const targetPositions = new Float32Array(PARTICLE_COUNT * 3);
+        const colors = new Float32Array(PARTICLE_COUNT * 3);
+
+        const color1 = new THREE.Color(0x00ffff); // Cyan
+        const color2 = new THREE.Color(0xff00ff); // Magenta
+
+        // Initialize random positions
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+            positions[i * 3] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+            positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+            
+            // Set initial targets to same to prevent jump
+            targetPositions[i * 3] = positions[i * 3];
+            targetPositions[i * 3 + 1] = positions[i * 3 + 1];
+            targetPositions[i * 3 + 2] = positions[i * 3 + 2];
+
+            colors[i * 3] = color1.r;
+            colors[i * 3 + 1] = color1.g;
+            colors[i * 3 + 2] = color1.b;
+        }
+
+        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+        // Create glowing material
+        const material = new THREE.PointsMaterial({
+            size: 0.3,
+            vertexColors: true,
+            blending: THREE.AdditiveBlending,
+            transparent: true,
+            opacity: 0.8,
+            depthWrite: false
+        });
+
+        const particles = new THREE.Points(geometry, material);
+        scene.add(particles);
+
+        // ==========================================
+        // 3. SHAPE GENERATORS (Math)
+        // ==========================================
+        function setTargetShape(shapeType) {
+            let func;
+            let scale = 1;
+
+            if (shapeType === 'heart') {
+                scale = 1.5;
+                func = (i) => {
+                    // Heart parametric equation
+                    const t = Math.random() * Math.PI * 2;
+                    const r = Math.sqrt(Math.random()); // Volume fill
+                    const x = 16 * Math.pow(Math.sin(t), 3);
+                    const y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    const z = (Math.random() - 0.5) * 10; // Thickness
+                    return { x: x*r*scale, y: y*r*scale, z: z*r };
+                };
+            } 
+            else if (shapeType === 'sphere') { // Used for explosion/firework
+                func = (i) => {
+                    const u = Math.random();
+                    const v = Math.random();
+                    const theta = 2 * Math.PI * u;
+                    const phi = Math.acos(2 * v - 1);
+                    const r = 20 + Math.random() * 15; // Explosion scatter
+                    return {
+                        x: r * Math.sin(phi) * Math.cos(theta),
+                        y: r * Math.sin(phi) * Math.sin(theta),
+                        z: r * Math.cos(phi)
+                    };
+                };
+            }
+            else if (shapeType === 'flower') {
+                scale = 8;
+                func = (i) => {
+                    const u = Math.random() * Math.PI * 2; // Angle
+                    const petalCount = 5;
+                    // Polar rose: r = cos(k * theta)
+                    const rBase = Math.cos(petalCount * u) + 2; 
+                    const r = rBase * scale * Math.sqrt(Math.random()); 
+                    const z = (Math.random() - 0.5) * 5;
+                    return {
+                        x: r * Math.cos(u),
+                        y: r * Math.sin(u),
+                        z: z
+                    };
+                };
+            }
+            else if (shapeType === 'saturn') {
+                func = (i) => {
+                    // 70% particles make the planet, 30% make the ring
+                    if (Math.random() > 0.3) {
+                        // Planet Sphere
+                        const u = Math.random();
+                        const v = Math.random();
+                        const theta = 2 * Math.PI * u;
+                        const phi = Math.acos(2 * v - 1);
+                        const r = 10;
+                        return {
+                            x: r * Math.sin(phi) * Math.cos(theta),
+                            y: r * Math.sin(phi) * Math.sin(theta),
+                            z: r * Math.cos(phi)
+                        };
+                    } else {
+                        // Rings
+                        const angle = Math.random() * Math.PI * 2;
+                        const dist = 14 + Math.random() * 8; // Ring radius
+                        return {
+                            x: dist * Math.cos(angle),
+                            y: (Math.random()-0.5) * 1, // Thin ring
+                            z: dist * Math.sin(angle)
+                        };
+                    }
+                };
+            }
+
+            // Apply new positions to target array
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const p = func(i);
+                targetPositions[i * 3] = p.x;
+                targetPositions[i * 3 + 1] = p.y;
+                targetPositions[i * 3 + 2] = p.z;
+            }
+        }
+
+        // ==========================================
+        // 4. HAND TRACKING LOGIC
+        // ==========================================
+        const videoElement = document.getElementById('webcam');
+        const statusText = document.getElementById('status-text');
+        
+        // Detect number of fingers up
+        function countFingers(landmarks) {
+            let count = 0;
+            // Tips ids: 4 (thumb), 8, 12, 16, 20
+            // PIP ids (knuckles): 3, 6, 10, 14, 18
+            
+            // Index (8), Middle (12), Ring (16), Pinky (20)
+            if (landmarks[8].y < landmarks[6].y) count++;
+            if (landmarks[12].y < landmarks[10].y) count++;
+            if (landmarks[16].y < landmarks[14].y) count++;
+            if (landmarks[20].y < landmarks[18].y) count++;
+            
+            // Thumb is tricky (check x distance)
+            if (landmarks[4].x < landmarks[3].x) count++; // Assuming right hand logic for simplicity
+            
+            return count;
+        }
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmarks = results.multiHandLandmarks[0];
+                const fingers = countFingers(landmarks);
+
+                // GESTURE MAPPING
+                if (fingers === 0) {
+                    statusText.innerText = "✊ Fist: EXPLOSION";
+                    statusText.style.color = "#ff4444";
+                    setTargetShape('sphere'); // Explosion look
+                } else if (fingers === 1) {
+                    statusText.innerText = "☝️ 1 Finger: HEART";
+                    statusText.style.color = "#ff00ff";
+                    setTargetShape('heart');
+                } else if (fingers === 2) {
+                    statusText.innerText = "✌️ 2 Fingers: FLOWER";
+                    statusText.style.color = "#ffff00";
+                    setTargetShape('flower');
+                } else if (fingers >= 4) {
+                    statusText.innerText = "🖐 Open Hand: SATURN";
+                    statusText.style.color = "#00ffff";
+                    setTargetShape('saturn');
+                }
+
+                // Interactive rotation based on hand position
+                // Map hand X (0-1) to rotation Y
+                const handX = landmarks[9].x; // Middle knuckle
+                const handY = landmarks[9].y;
+                scene.rotation.y = THREE.MathUtils.lerp(scene.rotation.y, (handX - 0.5) * 4, 0.1);
+                scene.rotation.x = THREE.MathUtils.lerp(scene.rotation.x, (handY - 0.5) * 2, 0.1);
+
+            } else {
+                statusText.innerText = "Waiting for hand...";
+                statusText.style.color = "#cccccc";
+            }
+        }
+
+        const hands = new Hands({locateFile: (file) => {
+            return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+        }});
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+
+        hands.onResults(onResults);
+
+        const cameraUtils = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+
+        cameraUtils.start();
+
+        // ==========================================
+        // 5. ANIMATION LOOP
+        // ==========================================
+        const clock = new THREE.Clock();
+
+        function animate() {
+            requestAnimationFrame(animate);
+            const delta = clock.getDelta();
+            const time = clock.getElapsedTime();
+
+            // Smoothly move particles to target
+            const positionsAttribute = geometry.attributes.position;
+            const array = positionsAttribute.array;
+
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                const px = array[i * 3];
+                const py = array[i * 3 + 1];
+                const pz = array[i * 3 + 2];
+
+                const tx = targetPositions[i * 3];
+                const ty = targetPositions[i * 3 + 1];
+                const tz = targetPositions[i * 3 + 2];
+
+                // Lerp formula: current + (target - current) * speed
+                array[i * 3] += (tx - px) * 0.05;
+                array[i * 3 + 1] += (ty - py) * 0.05;
+                array[i * 3 + 2] += (tz - pz) * 0.05;
+            }
+            
+            positionsAttribute.needsUpdate = true;
+
+            // Idle rotation
+            particles.rotation.y += 0.002;
+
+            renderer.render(scene, camera);
+        }
+
+        // Start animation
+        setTargetShape('sphere'); // Initial shape
+        animate();
+
+    </script>
+</body>
+</html>
